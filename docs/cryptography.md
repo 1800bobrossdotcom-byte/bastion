@@ -50,6 +50,13 @@ verifies, how far history is sealed (`sealed_through`), and the fingerprint.
 - **The open epoch isn't protected.** Up to 10 minutes of events, plus any not yet sealed, can be rewritten by whoever
   holds the current key. The tests say so rather than hide it.
 
+**What checking costs.** Measured with `cargo test --release bench_a_year -- --ignored` on a year of history at the
+agent's pace (105,120 events, 52,560 seals), release build, on a shared cloud x86-64 machine: the first full check took
+3.1 s, and each check after it 0.31 s, of which 0.10 s is the chain's own walk. Signatures that already verified are
+remembered by the SHA-256 of key, message and signature, so a changed seal is always checked afresh. The console asks
+every 4 seconds, so the agent checks history in full at most every 30 seconds and answers with the last result between
+(`checked_at` says when). A change to history shows in the console within 30 seconds.
+
 **If sealing can't continue** (the key won't unseal, or the chain is now shorter than the last seal said), the agent
 records an alert and stops sealing. It never starts a fresh history by itself, because that would quietly hide the break.
 

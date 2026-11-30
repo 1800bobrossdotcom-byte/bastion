@@ -215,7 +215,14 @@ async fn verify_chain(
     // The chain's own fields (ok, count, broken_at, head) as before, plus
     // `seal`: whether history up to the last seal is unchanged, and the
     // fingerprint to compare with the one saved off this machine.
-    let status = crate::seal::verify_history(&s.store).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Checked in full at most every 30 s (seal::CHECK_EVERY), off the async
+    // workers: the console polls every few seconds and a full check reads all
+    // of history.
+    let store = s.store.clone();
+    let status = tokio::task::spawn_blocking(move || crate::seal::verify_history_recent(&store))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(status))
 }
 

@@ -330,6 +330,17 @@ impl Store {
     /// Walk events oldest-to-newest, recomputing each hash and verifying
     /// `prev_hash` chains correctly. Returns the first broken id, if any.
     pub fn verify_chain(&self) -> Result<ChainStatus> {
+        Ok(self.verify_chain_with_heads(&std::collections::HashSet::new())?.0)
+    }
+
+    /// The same walk, also collecting the stored hash of each event in
+    /// `wanted` (the events seals cover), so checking seals needs no second
+    /// pass and no query per seal. Past a break the chain isn't checked any
+    /// further, but wanted hashes are still collected.
+    pub fn verify_chain_with_heads(
+        &self,
+        wanted: &std::collections::HashSet<i64>,
+    ) -> Result<(ChainStatus, std::collections::HashMap<i64, String>)> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, ts, source, severity, kind, summary, details_json, prev_hash, hash
@@ -337,12 +348,17 @@ impl Store {
         )?;
         let mut rows = stmt.query([])?;
         let mut walker = ChainWalker::default();
+        let mut heads = std::collections::HashMap::new();
         while let Some(r) = rows.next()? {
-            if !walker.push(&raw_event(r)?) {
+            let e = raw_event(r)?;
+            if wanted.contains(&e.id) {
+                heads.insert(e.id, e.hash.clone());
+            }
+            if !walker.push(&e) && wanted.is_empty() {
                 break;
             }
         }
-        Ok(walker.status())
+        Ok((walker.status(), heads))
     }
 
     /// Every event as stored, oldest first, handed to `f` one at a time.

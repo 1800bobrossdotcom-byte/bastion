@@ -48,8 +48,9 @@ use rand::rngs::OsRng;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const SEAL_SECS: u64 = 600; // 10 min
@@ -104,26 +105,25 @@ fn put(m: &mut Vec<u8>, field: &[u8]) {
     m.extend_from_slice(field);
 }
 
-fn decode_pubkey(hex_key: &str) -> Result<VerifyingKey> {
-    let bytes: [u8; 32] = hex::decode(hex_key)
+fn pubkey_bytes(hex_key: &str) -> Result<[u8; 32]> {
+    hex::decode(hex_key)
         .ok()
         .and_then(|b| b.try_into().ok())
-        .context("a seal's public key isn't 32 bytes of hex")?;
-    VerifyingKey::from_bytes(&bytes).context("a seal's public key isn't a valid Ed25519 key")
+        .context("a seal's public key isn't 32 bytes of hex")
 }
 
 /// The exact bytes a seal's key signs. Every field is length-prefixed, after
 /// a label that says what the bytes are for, so a seal can't be read as
 /// anything else and no two different seals encode the same.
 pub fn seal_message(row: &SealRow) -> Result<Vec<u8>> {
-    let next = decode_pubkey(&row.next_pubkey)?;
+    let next = pubkey_bytes(&row.next_pubkey)?;
     let mut m = Vec::new();
     put(&mut m, DOMAIN_SEAL);
     put(&mut m, &row.epoch.to_le_bytes());
     put(&mut m, row.sealed_at.as_bytes());
     put(&mut m, &row.upto_id.to_le_bytes());
     put(&mut m, row.head.as_bytes());
-    put(&mut m, next.as_bytes());
+    put(&mut m, &next);
     Ok(m)
 }
 
@@ -297,6 +297,41 @@ pub struct SealStatus {
     pub problem: Option<String>,
 }
 
+/// Signatures already checked and found good, by SHA-256 of (public key,
+/// message, signature). The console asks for verification every few seconds;
+/// without this, each ask would recheck every seal ever made. Any change to a
+/// seal changes its message or signature, so a changed seal is never found
+/// here and is always checked afresh.
+fn verified_cache() -> &'static Mutex<HashSet<[u8; 32]>> {
+    static CACHE: OnceLock<Mutex<HashSet<[u8; 32]>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// The key is passed as its 32 bytes: decoding them to a curve point costs
+/// more than everything else here, so it's done only when the cache misses.
+fn verify_sig(cache: &mut HashSet<[u8; 32]>, key: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
+    let mut h = Sha256::new();
+    put_digest(&mut h, key);
+    put_digest(&mut h, msg);
+    put_digest(&mut h, sig);
+    let id: [u8; 32] = h.finalize().into();
+    if cache.contains(&id) {
+        return true;
+    }
+    let ok = VerifyingKey::from_bytes(key)
+        .map(|k| k.verify_strict(msg, &Signature::from_bytes(sig)).is_ok())
+        .unwrap_or(false);
+    if ok {
+        cache.insert(id);
+    }
+    ok
+}
+
+fn put_digest(h: &mut Sha256, field: &[u8]) {
+    h.update((field.len() as u64).to_le_bytes());
+    h.update(field);
+}
+
 /// Check every seal against the one before, starting from the genesis.
 /// `hash_of(id)` gives the stored hash of event `id` (None if there isn't one).
 pub fn verify(rows: &[SealRow], hash_of: impl Fn(i64) -> Option<String>) -> SealStatus {
@@ -336,7 +371,7 @@ pub fn verify(rows: &[SealRow], hash_of: impl Fn(i64) -> Option<String>) -> Seal
         fail(&mut st, 0, format!("event {} isn't the event the genesis fixed", genesis.upto_id));
         return st;
     }
-    let mut key = match decode_pubkey(&genesis.next_pubkey) {
+    let mut key = match pubkey_bytes(&genesis.next_pubkey) {
         Ok(k) => k,
         Err(e) => {
             fail(&mut st, 0, e.to_string());
@@ -345,6 +380,7 @@ pub fn verify(rows: &[SealRow], hash_of: impl Fn(i64) -> Option<String>) -> Seal
     };
     st.sealed_through = genesis.upto_id;
     let mut prev = genesis;
+    let mut cache = verified_cache().lock().unwrap();
 
     for r in &rows[1..] {
         if r.epoch != prev.epoch + 1 {
@@ -358,15 +394,12 @@ pub fn verify(rows: &[SealRow], hash_of: impl Fn(i64) -> Option<String>) -> Seal
                 return st;
             }
         };
-        let sig = hex::decode(&r.sig)
-            .ok()
-            .and_then(|b| <[u8; 64]>::try_from(b).ok())
-            .map(|b| Signature::from_bytes(&b));
+        let sig = hex::decode(&r.sig).ok().and_then(|b| <[u8; 64]>::try_from(b).ok());
         let Some(sig) = sig else {
             fail(&mut st, r.epoch, format!("seal {} has no valid signature", r.epoch));
             return st;
         };
-        if key.verify_strict(&signed, &sig).is_err() {
+        if !verify_sig(&mut cache, &key, &signed, &sig) {
             fail(&mut st, r.epoch, format!("seal {} wasn't signed by the key seal {} named", r.epoch, prev.epoch));
             return st;
         }
@@ -378,7 +411,7 @@ pub fn verify(rows: &[SealRow], hash_of: impl Fn(i64) -> Option<String>) -> Seal
             fail(&mut st, r.epoch, format!("event {} isn't the event seal {} covered", r.upto_id, r.epoch));
             return st;
         }
-        key = decode_pubkey(&r.next_pubkey).expect("checked by seal_message");
+        key = pubkey_bytes(&r.next_pubkey).expect("checked by seal_message");
         st.epochs += 1;
         st.sealed_through = r.upto_id;
         prev = r;
@@ -392,6 +425,8 @@ pub struct HistoryStatus {
     #[serde(flatten)]
     pub chain: ChainStatus,
     pub seal: SealStatus,
+    /// When this check ran (the console's view can be up to CHECK_EVERY old).
+    pub checked_at: String,
 }
 
 /// Seals and chain together: sealed history is intact only if every seal
@@ -405,18 +440,36 @@ pub fn combine(chain: ChainStatus, mut seal: SealStatus) -> HistoryStatus {
             seal.problem = Some(format!("event {b} is inside sealed history and doesn't match its hash"));
         }
     }
-    HistoryStatus { chain, seal }
+    HistoryStatus { chain, seal, checked_at: Utc::now().to_rfc3339() }
 }
 
 pub fn verify_history(store: &Store) -> Result<HistoryStatus> {
-    let chain = store.verify_chain()?;
-    let seal = store.with_conn(|c| {
-        let rows = rows(c)?;
-        Ok(verify(&rows, |id| {
-            c.query_row("SELECT hash FROM events WHERE id = ?1", params![id], |r| r.get(0)).ok()
-        }))
-    })?;
+    let rows = store.with_conn(|c| rows(c))?;
+    let wanted: HashSet<i64> = rows.iter().map(|r| r.upto_id).collect();
+    let (chain, heads) = store.verify_chain_with_heads(&wanted)?;
+    let seal = verify(&rows, |id| heads.get(&id).cloned());
     Ok(combine(chain, seal))
+}
+
+/// How often the console's view of history is checked in full. The console
+/// asks every few seconds; a full check reads every event and every seal, and
+/// after a year of history takes about 0.3 s even with signatures cached, so
+/// it runs at most this often and the answer between is the last one. A change
+/// to history shows in the console within this long.
+pub const CHECK_EVERY: Duration = Duration::from_secs(30);
+
+pub fn verify_history_recent(store: &Store) -> Result<HistoryStatus> {
+    static LAST: OnceLock<Mutex<Option<(Instant, HistoryStatus)>>> = OnceLock::new();
+    // Held while checking, so requests that arrive together share one check.
+    let mut last = LAST.get_or_init(|| Mutex::new(None)).lock().unwrap();
+    if let Some((at, st)) = last.as_ref() {
+        if at.elapsed() < CHECK_EVERY {
+            return Ok(st.clone());
+        }
+    }
+    let st = verify_history(store)?;
+    *last = Some((Instant::now(), st.clone()));
+    Ok(st)
 }
 
 /// The fingerprint of this machine's history, once sealing has begun.
@@ -773,6 +826,83 @@ mod tests {
         assert!(format!("{err:#}").contains("couldn't be unsealed"));
         // Nothing was written: the next good attempt seals as epoch 1.
         assert_eq!(seal(&s, "t2"), Step::Sealed { epoch: 1, upto_id: 2 });
+    }
+
+    #[test]
+    fn the_cache_never_excuses_a_changed_seal() {
+        let (s, _t) = store();
+        for i in 0..3 {
+            add(&s, 1);
+            seal(&s, &format!("t{i}"));
+        }
+        // Verified once, so every good signature is now in the cache.
+        assert!(verify_history(&s).unwrap().seal.ok);
+        assert!(verify_history(&s).unwrap().seal.ok);
+        // Seal 1 signed again over a different time, by a key nobody named.
+        let impostor = SigningKey::generate(&mut OsRng);
+        s.with_conn(|c| {
+            let mut r = rows(c)?.remove(1);
+            r.sealed_at = "later".into();
+            r.sig = hex::encode(impostor.sign(&seal_message(&r)?).to_bytes());
+            c.execute("UPDATE seals SET sealed_at = ?1, sig = ?2 WHERE epoch = 1", params![r.sealed_at, r.sig])?;
+            Ok(())
+        })
+        .unwrap();
+        let h = verify_history(&s).unwrap();
+        assert!(!h.seal.ok);
+        assert_eq!(h.seal.broken_at_epoch, Some(1));
+    }
+
+    // A year at the agent's pace: a heartbeat every 5 minutes is ~105,000
+    // events, a seal every 10 minutes is 52,560 seals. Times the check the
+    // console asks for every few seconds, cold and then with the cache warm.
+    // `cargo test --release bench_a_year -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_a_year() {
+        let (s, _t) = store();
+        let (events, seals) = (105_120i64, 52_560i64);
+        s.with_conn(|c| {
+            let tx = c.transaction()?;
+            let mut prev = String::new();
+            for i in 1..=events {
+                let ts = format!("2026-01-01T00:00:{i:06}Z");
+                let det = format!("{{\"i\":{i}}}");
+                let h = crate::store::event_hash(&prev, &ts, "attestation", "info", "attestation_heartbeat", "attest", &det);
+                tx.execute(
+                    "INSERT INTO events(id, ts, source, severity, kind, summary, details_json, prev_hash, hash) VALUES (?1, ?2, 'attestation', 'info', 'attestation_heartbeat', 'attest', ?3, ?4, ?5)",
+                    params![i, ts, det, prev, h],
+                )?;
+                prev = h;
+            }
+            let hash_at = |tx: &rusqlite::Transaction, id: i64| -> String {
+                tx.query_row("SELECT hash FROM events WHERE id = ?1", params![id], |r| r.get(0)).unwrap()
+            };
+            let mut key = SigningKey::generate(&mut OsRng);
+            insert_row(&tx, &SealRow { epoch: 0, sealed_at: "g".into(), upto_id: 1, head: hash_at(&tx, 1),
+                next_pubkey: hex::encode(key.verifying_key().as_bytes()), sig: String::new() })?;
+            for e in 1..=seals {
+                let next = SigningKey::generate(&mut OsRng);
+                let upto = e * 2;
+                let mut r = SealRow { epoch: e, sealed_at: format!("t{e}"), upto_id: upto, head: hash_at(&tx, upto),
+                    next_pubkey: hex::encode(next.verifying_key().as_bytes()), sig: String::new() };
+                r.sig = hex::encode(key.sign(&seal_message(&r)?).to_bytes());
+                insert_row(&tx, &r)?;
+                key = next;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+        for label in ["cold", "warm", "warm"] {
+            let t = std::time::Instant::now();
+            let h = verify_history(&s).unwrap();
+            assert!(h.chain.ok && h.seal.ok && h.seal.epochs == seals);
+            println!("{label}: {:?}", t.elapsed());
+        }
+        let t = std::time::Instant::now();
+        s.verify_chain().unwrap();
+        println!("the chain's own walk alone: {:?}", t.elapsed());
     }
 
     #[test]
