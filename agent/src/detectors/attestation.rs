@@ -28,7 +28,6 @@ use crate::store::{now_event, Store};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use ed25519_dalek::{Signer, SigningKey};
-use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
@@ -126,7 +125,7 @@ fn load_or_create_key() -> Result<SigningKey> {
         bytes.copy_from_slice(&plain);
         return Ok(SigningKey::from_bytes(&bytes));
     }
-    let key = SigningKey::generate(&mut OsRng);
+    let key = crate::crypto::new_signing_key();
     let sealed = dpapi::seal(&key.to_bytes())?;
     fs::write(&path, sealed)?;
     Ok(key)
@@ -149,7 +148,7 @@ mod tests {
 
     #[test]
     fn heartbeat_signature_is_over_label_and_exact_bytes() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = crate::crypto::new_signing_key();
         let payload = r#"{"chain_count":3,"ts":"2026-11-30T00:00:00Z"}"#;
         let sig = key.sign(&attest_message(payload));
         let vk = key.verifying_key();

@@ -226,7 +226,7 @@ pub fn verify_bundle(zip_path: &Path, expect_fingerprint: Option<&str>) -> Resul
         }
     }
     for i in 0..zip.len() {
-        let name = zip.by_index(i)?.name().to_string();
+        let name = zip.by_index(i)?.name()?.to_string();
         if name != "manifest.json" && !listed.contains_key(&name) {
             file_problems.push(format!("{name} isn't in the manifest"));
         }
@@ -353,7 +353,7 @@ mod tests {
         let mut w = zip::ZipWriter::new(fs::File::create(dst).unwrap());
         for i in 0..a.len() {
             let mut f = a.by_index(i).unwrap();
-            let name = f.name().to_string();
+            let name = f.name().unwrap().to_string();
             let mut buf = Vec::new();
             f.read_to_end(&mut buf).unwrap();
             if let Some(b) = change(&name, buf) {

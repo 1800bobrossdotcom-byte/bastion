@@ -44,7 +44,6 @@ use crate::store::{now_event, ChainStatus, Store};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand::rngs::OsRng;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -220,7 +219,7 @@ pub fn step(conn: &mut Connection, wrap: &KeyWrap, now: &str) -> Result<Step> {
 
     let out = match (key_row, last) {
         (None, None) => {
-            let next = SigningKey::generate(&mut OsRng);
+            let next = crate::crypto::new_signing_key();
             let genesis = SealRow {
                 epoch: 0,
                 sealed_at: now.to_string(),
@@ -256,7 +255,7 @@ pub fn step(conn: &mut Connection, wrap: &KeyWrap, now: &str) -> Result<Step> {
             if hex::encode(key.verifying_key().as_bytes()) != last.next_pubkey {
                 bail!("the seal key isn't the one seal {} named", last.epoch);
             }
-            let next = SigningKey::generate(&mut OsRng);
+            let next = crate::crypto::new_signing_key();
             let mut row = SealRow {
                 epoch,
                 sealed_at: now.to_string(),
@@ -603,7 +602,7 @@ mod tests {
             let mut key = key;
             for r in all.iter().filter(|r| r.epoch >= from_epoch) {
                 let head: String = c.query_row("SELECT hash FROM events WHERE id = ?1", params![r.upto_id], |x| x.get(0))?;
-                let next = SigningKey::generate(&mut OsRng);
+                let next = crate::crypto::new_signing_key();
                 let mut nr = r.clone();
                 nr.head = head;
                 nr.next_pubkey = hex::encode(next.verifying_key().as_bytes());
@@ -670,7 +669,7 @@ mod tests {
         rewrite_event(&s, 13, "nothing happened here");
         let tip: (i64, String) = s.with_conn(|c| tip(c)).unwrap();
         s.with_conn(|c| {
-            let next = SigningKey::generate(&mut OsRng);
+            let next = crate::crypto::new_signing_key();
             let mut r = SealRow {
                 epoch: 3,
                 sealed_at: "t3".into(),
@@ -795,7 +794,7 @@ mod tests {
         let good = s.with_conn(|c| rows(c)).unwrap();
         let hash_of = |id: i64| s.with_conn(|c| Ok(c.query_row("SELECT hash FROM events WHERE id = ?1", params![id], |r| r.get(0)).ok())).unwrap();
         assert!(verify(&good, hash_of).ok);
-        let other_key = hex::encode(SigningKey::generate(&mut OsRng).verifying_key().as_bytes());
+        let other_key = hex::encode(crate::crypto::new_signing_key().verifying_key().as_bytes());
         let changes: Vec<Box<dyn Fn(&mut SealRow)>> = vec![
             Box::new(|r| r.sealed_at.push('x')),
             Box::new(|r| r.upto_id -= 1),
@@ -839,7 +838,7 @@ mod tests {
         assert!(verify_history(&s).unwrap().seal.ok);
         assert!(verify_history(&s).unwrap().seal.ok);
         // Seal 1 signed again over a different time, by a key nobody named.
-        let impostor = SigningKey::generate(&mut OsRng);
+        let impostor = crate::crypto::new_signing_key();
         s.with_conn(|c| {
             let mut r = rows(c)?.remove(1);
             r.sealed_at = "later".into();
@@ -878,11 +877,11 @@ mod tests {
             let hash_at = |tx: &rusqlite::Transaction, id: i64| -> String {
                 tx.query_row("SELECT hash FROM events WHERE id = ?1", params![id], |r| r.get(0)).unwrap()
             };
-            let mut key = SigningKey::generate(&mut OsRng);
+            let mut key = crate::crypto::new_signing_key();
             insert_row(&tx, &SealRow { epoch: 0, sealed_at: "g".into(), upto_id: 1, head: hash_at(&tx, 1),
                 next_pubkey: hex::encode(key.verifying_key().as_bytes()), sig: String::new() })?;
             for e in 1..=seals {
-                let next = SigningKey::generate(&mut OsRng);
+                let next = crate::crypto::new_signing_key();
                 let upto = e * 2;
                 let mut r = SealRow { epoch: e, sealed_at: format!("t{e}"), upto_id: upto, head: hash_at(&tx, upto),
                     next_pubkey: hex::encode(next.verifying_key().as_bytes()), sig: String::new() };

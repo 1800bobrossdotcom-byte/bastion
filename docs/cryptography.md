@@ -104,6 +104,25 @@ in a log or terminal line. A line is let through only by a comment that *begins*
 matches its exemption anywhere in a comment, so `/* ... // OK: x */` excuses a line; irl.ing's port had copied that,
 and a reviewing session caught it. Here it is anchored from the start, and the planted examples include both forms.
 
+## Dependencies (30 November 2026)
+
+CI's `cargo audit` passed on 4 October and failed on this review's first push: 16 advisories published since, in crates
+Bastion already used. Three are this document's business: the curve under the seals and heartbeats, the post-quantum
+key exchange, and which certificates are trusted.
+
+| Crate | Was | Now | What the advisory said |
+| --- | --- | --- | --- |
+| `curve25519-dalek` (under `ed25519-dalek`) | 4.1.3 | 5.1.0 (`ed25519-dalek` 3) | RUSTSEC-2026-0620: a scalar multiplication bug in the AVX-512 backend |
+| `rustls` | 0.23.45 | 0.23.46 | RUSTSEC-2026-0349: an unauthenticated ServerHello could downgrade later connections to classical key exchange; 0346 to 0348 |
+| `rustls-webpki`, `webpki-roots` | 0.103.15, 1.0.7 | 0.103.17, 1.0.12 | RUSTSEC-2026-0382 and 0381: distrusted intermediates could be accepted |
+| `libsqlite3-sys` (under `rusqlite`) | 0.28.0 | 0.40 (`rusqlite` 0.43) | RUSTSEC-2026-0459: a C SQLite CVE |
+| `zip` | 2.4.2 | 9 | RUSTSEC-2026-0367 to 0369, 0429, 0545, 0548: extraction and AES checks. Bastion writes bundles and reads its own, and never extracts or uses AES, so none applied; upgraded anyway |
+| `tokio`, `quinn-udp`, `url` | 1.52.3, 0.5.14, 2.5.8 | 1.54.1, 0.5.16, 2.5.9 | RUSTSEC-2026-0386, 0538, 0592 |
+| `chrono` | 0.4.44 | — | RUSTSEC-2026-0543: unmaintained, with nothing maintained to move to. Exempted with its reason in `agent/.cargo/audit.toml`; replacing it is queued |
+
+`ed25519-dalek` 3 no longer makes keys from `rand_core` generators; keys now come from `crypto::new_signing_key`, from
+the OS generator like every other secret. Ed25519 is deterministic and standard, so keys and seals made before still verify.
+
 ## Queue
 
 1. **The console shows the fingerprint and seal status.** The API returns them; the console (`dashboard-site`) still
@@ -125,3 +144,5 @@ and a reviewing session caught it. Here it is anchored from the start, and the p
 7. **The token at rest.** `token.txt` is a plain file. Sealing it with DPAPI keeps it from other users and from copies of
    the disk, not from malware running as you; worth doing only with a way for the console to get it that isn't
    "open this file".
+8. **Replace `chrono`.** Marked unmaintained; exempted in the audit until it's replaced by a maintained crate (`jiff`,
+   `time`). It touches event timestamps in twelve files, so it's a change of its own.

@@ -60,6 +60,13 @@ pub fn os_random<const N: usize>() -> [u8; N] {
     buf
 }
 
+/// A new Ed25519 signing key from the operating system's generator. The seed
+/// is wiped from memory once the key is made (the key wipes itself on drop).
+pub fn new_signing_key() -> ed25519_dalek::SigningKey {
+    let seed = zeroize::Zeroizing::new(os_random::<32>());
+    ed25519_dalek::SigningKey::from_bytes(&seed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

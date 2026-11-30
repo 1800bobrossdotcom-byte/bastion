@@ -1,0 +1,14 @@
+# `cargo audit --deny warnings` runs in CI (.github/workflows/ci.yml) and fails
+# on any advisory, warnings included. An advisory goes here only once it has
+# been read and decided, with the reason beside it. Revisit each at every
+# release; remove it the day a fix exists.
+
+[advisories]
+ignore = [
+  # chrono 0.4: marked unmaintained (30 Nov 2026 audit), and no maintained
+  # release exists to move to. No vulnerability is recorded against it.
+  # Bastion uses it for event timestamps (RFC 3339), parsing dates and counting
+  # days (how old an update or signature is); none of that is a security
+  # boundary. Replacing it (jiff or time) is queued in docs/cryptography.md.
+  "RUSTSEC-2026-0543",
+]

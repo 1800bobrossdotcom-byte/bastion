@@ -12,7 +12,7 @@ axum = "0.7"
 tower-http = { version = "0.5", features = ["cors"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 sysinfo = "0.30"
 sha2 = "0.10"
 walkdir = "2"
@@ -25,10 +25,10 @@ rand = "0.8"
 hex = "0.4"
 directories = "5"
 notify = "6"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 base64 = "0.22"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
