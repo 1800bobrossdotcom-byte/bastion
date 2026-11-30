@@ -19,6 +19,18 @@ type ChainStatus = {
   count: number;
   broken_at: number | null;
   head: string;
+  // History seals, agent 0.5.0+ (see the simple console's History card).
+  seal?: {
+    started: boolean;
+    ok: boolean;
+    fingerprint: string | null;
+    fingerprint_short: string | null;
+    epochs: number;
+    sealed_through: number;
+    broken_at_epoch: number | null;
+    problem: string | null;
+  };
+  checked_at?: string;
 };
 
 type VaultEntry = {
@@ -903,6 +915,13 @@ export default function Home() {
         <div className="box box-alert px-3 py-2 mb-3 animate-pulse">
           [tamper] event-log merkle chain BROKEN at id {chain.broken_at}. rows verified:{" "}
           {chain.count}. someone (or something) edited the audit log.
+          {chain.seal?.started && chain.seal.ok && " the break is after the last seal (the open epoch)."}
+        </div>
+      )}
+
+      {chain?.seal?.started && !chain.seal.ok && (
+        <div className="box box-alert px-3 py-2 mb-3 animate-pulse">
+          {`[tamper] sealed history BROKEN at seal ${chain.seal.broken_at_epoch}: ${chain.seal.problem}. events before the change can't be trusted.`}
         </div>
       )}
 
@@ -1228,6 +1247,11 @@ export default function Home() {
             {chain?.ok && (
               <span className="text-[color:var(--color-phosphor)] mr-3">
                 chain ok · {chain.count} rows · head {chain.head.slice(0, 12)}
+              </span>
+            )}
+            {chain?.seal?.started && chain.seal.ok && (
+              <span className="text-[color:var(--color-phosphor)] mr-3" title={chain.seal.fingerprint ?? ""}>
+                {`sealed through ${chain.seal.sealed_through} · ${chain.seal.epochs} seals · fp ${chain.seal.fingerprint_short}`}
               </span>
             )}
             {visible.length} rows

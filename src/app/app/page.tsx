@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import BastionMark from "@/components/BastionMark";
 
@@ -22,12 +22,61 @@ type Event = {
   details_json: string;
 };
 
+// History seals (agent 0.5.0+): every 10 minutes the agent signs the event
+// chain with a key it then throws away. The fingerprint names the whole
+// sealed history; a different one means history was started over.
+type SealStatus = {
+  started: boolean;
+  ok: boolean;
+  fingerprint: string | null;
+  fingerprint_short: string | null;
+  epochs: number;
+  sealed_through: number;
+  broken_at_epoch: number | null;
+  problem: string | null;
+};
+
 type ChainStatus = {
   ok: boolean;
   count: number;
   broken_at: number | null;
   head: string;
+  seal?: SealStatus;      // absent before agent 0.5.0
+  checked_at?: string;
 };
+
+// The console keeps its own copy of the first fingerprint it sees in this
+// browser, as a second witness besides the one you write down.
+const FP_PINNED_KEY = "bastion_history_fingerprint";
+const FP_SAVED_KEY = "bastion_history_fingerprint_saved";
+
+// A value kept in this browser's localStorage, read without an effect and kept
+// in step across open tabs. If storage is blocked it reads as "" and writes do
+// nothing: the console still works, it just can't be a second witness.
+const LOCAL_EVENT = "bastion-local-storage";
+function subscribeLocal(cb: () => void) {
+  window.addEventListener("storage", cb);
+  window.addEventListener(LOCAL_EVENT, cb);
+  return () => {
+    window.removeEventListener("storage", cb);
+    window.removeEventListener(LOCAL_EVENT, cb);
+  };
+}
+function useLocalValue(key: string): [string, (v: string | null) => void] {
+  const value = useSyncExternalStore(
+    subscribeLocal,
+    () => { try { return localStorage.getItem(key) ?? ""; } catch { return ""; } },
+    () => "",
+  );
+  const set = useCallback((v: string | null) => {
+    try {
+      if (v === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, v);
+    } catch {}
+    window.dispatchEvent(new Event(LOCAL_EVENT));
+  }, [key]);
+  return [value, set];
+}
 
 type ScanReport = {
   ok: boolean;
@@ -179,6 +228,37 @@ export default function ConsoleHome() {
   const [perfReport, setPerfReport] = useState<PerfReport | null>(null);
   const [perfFixed, setPerfFixed] = useState<Set<string>>(new Set());
   const [showSetup, setShowSetup] = useState(false);
+  const [pinnedFp, setPinnedFp] = useLocalValue(FP_PINNED_KEY);
+  const [savedFp, setSavedFp] = useLocalValue(FP_SAVED_KEY);
+  const [fpCopied, setFpCopied] = useState(false);
+
+  // Pin the first fingerprint this browser sees. Never overwritten silently:
+  // only "I reinstalled Bastion" replaces it.
+  const reportedFp = chain?.seal?.fingerprint ?? "";
+  useEffect(() => {
+    if (reportedFp && !pinnedFp) setPinnedFp(reportedFp);
+  }, [reportedFp, pinnedFp, setPinnedFp]);
+
+  const historyReplaced = Boolean(reportedFp && pinnedFp && reportedFp !== pinnedFp);
+
+  function acceptNewHistory() {
+    if (!reportedFp) return;
+    setPinnedFp(reportedFp);
+    setSavedFp(null);
+  }
+
+  function markFpSaved() {
+    if (reportedFp) setSavedFp(reportedFp);
+  }
+
+  async function copyFp() {
+    if (!reportedFp) return;
+    try {
+      await navigator.clipboard.writeText(reportedFp);
+      setFpCopied(true);
+      setTimeout(() => setFpCopied(false), 2000);
+    } catch {}
+  }
 
   // hydrate persisted perf-fix state so resolved items stay resolved across
   // refreshes / app restarts / repeated audits.  user can clear via the
@@ -256,8 +336,10 @@ export default function ConsoleHome() {
         return;
       }
       setLinkError("");
-      const evJson = await evRes.json().catch(() => ({ events: [] }));
-      setEvents(Array.isArray(evJson.events) ? evJson.events : []);
+      // The agent answers with a bare list of events. This read `.events`, which
+      // the agent never sends, so the list stayed empty and alerts never showed.
+      const evJson = await evRes.json().catch(() => []);
+      setEvents(Array.isArray(evJson) ? evJson : Array.isArray(evJson?.events) ? evJson.events : []);
       if (chRes.ok) {
         const chJson = await chRes.json().catch(() => null);
         if (chJson) setChain(chJson);
@@ -278,7 +360,7 @@ export default function ConsoleHome() {
 
   const visible = useMemo(() => events.filter((e) => !ackedIds.has(e.id)), [events, ackedIds]);
 
-  const overallStatus = useMemo<{ risk: Risk; headline: string; sub: string; action?: { label: string; onClick: () => void } }>(() => {
+  const overallStatus = useMemo<{ risk: Risk; headline: string; sub: string; action?: { label: string; onClick: () => void; quiet?: boolean } }>(() => {
     if (linkError === "token-rejected") return {
       risk: "concern",
       headline: "Reconnect needed",
@@ -291,14 +373,32 @@ export default function ConsoleHome() {
       sub: "Bastion isn't running on this machine. Launch it from your Start menu to resume monitoring.",
     };
     if (linkError) return { risk: "watch", headline: "Agent issue", sub: linkError };
-    if (chain && !chain.ok) return { risk: "danger", headline: "Audit log was tampered with", sub: `Chain broke at event ${chain.broken_at}. Treat the machine as compromised.` };
+    if (historyReplaced) return {
+      risk: "danger",
+      headline: "This computer's history was started over",
+      sub: `The history fingerprint changed from ${shortFp(pinnedFp)} to ${shortFp(reportedFp)}. Unless you reinstalled Bastion or deleted its data, treat this machine as compromised.`,
+      // Quiet on purpose: on a warning like this, the bright button shouldn't be the one that dismisses it.
+      action: { label: "I reinstalled Bastion", onClick: acceptNewHistory, quiet: true },
+    };
+    if (chain?.seal?.started && !chain.seal.ok) return {
+      risk: "danger",
+      headline: "Sealed history was changed",
+      sub: `${chain.seal.problem ?? "A seal doesn't verify"}. Events from before the change can't be trusted to be as they happened. Treat the machine as compromised.`,
+    };
+    if (chain && !chain.ok) return {
+      risk: "danger",
+      headline: chain.seal?.started ? "Recent events were changed" : "Audit log was tampered with",
+      sub: chain.seal?.started
+        ? `Event ${chain.broken_at}, from the last few minutes and not sealed yet, doesn't match its hash. Treat the machine as compromised.`
+        : `Chain broke at event ${chain.broken_at}. Treat the machine as compromised.`,
+    };
     const danger  = visible.filter((e) => explain(e).risk === "danger").length;
     const concern = visible.filter((e) => explain(e).risk === "concern").length;
     if (danger  > 0) return { risk: "danger",  headline: `${danger} thing${danger === 1 ? "" : "s"} need${danger === 1 ? "s" : ""} your attention`, sub: "Review the items below and decide whether to resolve or investigate." };
     if (concern > 0) return { risk: "concern", headline: `${concern} item${concern === 1 ? "" : "s"} worth a look`, sub: "Probably nothing — but a human eye is recommended." };
     return { risk: "ok", headline: "You're protected", sub: events.length ? "Recent activity looks normal." : "Quiet so far — Bastion will tell you if anything changes." };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkError, chain, visible, events.length]);
+  }, [linkError, chain, visible, events.length, historyReplaced, pinnedFp, reportedFp]);
 
   // ---- mutators -----------------------------------------------------------
 
@@ -473,7 +573,9 @@ export default function ConsoleHome() {
               {overallStatus.action && (
                 <button
                   onClick={overallStatus.action.onClick}
-                  className="mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-emerald-400 transition"
+                  className={overallStatus.action.quiet
+                    ? "mt-4 rounded-lg border border-zinc-600 px-4 py-2 text-sm text-zinc-300 hover:border-zinc-400 hover:text-zinc-100 transition"
+                    : "mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-emerald-400 transition"}
                 >
                   {overallStatus.action.label}
                 </button>
@@ -481,6 +583,18 @@ export default function ConsoleHome() {
             </div>
           </div>
         </section>
+
+        {/* History */}
+        {chain && !linkError && (
+          <HistoryCard
+            chain={chain}
+            replaced={historyReplaced}
+            saved={Boolean(reportedFp) && savedFp === reportedFp}
+            copied={fpCopied}
+            onCopy={copyFp}
+            onSaved={markFpSaved}
+          />
+        )}
 
         {/* Quick actions */}
         <section className="space-y-3">
@@ -634,6 +748,78 @@ export default function ConsoleHome() {
 }
 
 // ---------------------------------------------------------------------------
+
+function shortFp(fp: string): string {
+  return (fp.slice(0, 20).match(/.{1,4}/g) ?? []).join("-");
+}
+
+function HistoryCard({ chain, replaced, saved, copied, onCopy, onSaved }: {
+  chain: ChainStatus; replaced: boolean; saved: boolean; copied: boolean; onCopy: () => void; onSaved: () => void;
+}) {
+  const seal = chain.seal;
+  return (
+    <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4 space-y-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="flex items-center gap-2 text-lg font-semibold">
+          <span className="inline-block h-4 w-[3px] bg-emerald-400 rounded-sm" />
+          History
+        </h2>
+        {chain.checked_at && <div className="text-xs text-zinc-500">checked {relTime(chain.checked_at)}</div>}
+      </div>
+
+      {!seal ? (
+        <p className="text-sm text-zinc-400">
+          {`This agent keeps a hash-chained record (${chain.count} events) but doesn't seal it yet. Update the agent to 0.5.0 or later so that changes to past events can be proved.`}
+        </p>
+      ) : !seal.started ? (
+        <p className="text-sm text-zinc-400">
+          Sealing starts within 10 minutes of the agent starting. Its fingerprint will appear here.
+        </p>
+      ) : (
+        <>
+          <p className="text-sm text-zinc-400">
+            {`Every 10 minutes Bastion seals its record with a key it then throws away, so something that gets into this PC later can't rewrite what happened before it arrived. Sealed through event ${seal.sealed_through} of ${chain.count}; the last few minutes are sealed at the next seal.`}
+          </p>
+          {seal.fingerprint && (
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+              <div className="text-[11px] uppercase tracking-[0.18em] text-zinc-500">History fingerprint</div>
+              <div className="mt-1 flex flex-wrap items-center gap-3">
+                <code className={`font-mono text-lg ${replaced ? "text-rose-300" : "text-zinc-100"}`}>
+                  {seal.fingerprint_short ?? shortFp(seal.fingerprint)}
+                </code>
+                <button
+                  onClick={onCopy}
+                  className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-200 transition"
+                >
+                  {copied ? "Copied" : "Copy full fingerprint"}
+                </button>
+              </div>
+              {replaced ? null : saved ? (
+                <p className="mt-2 text-xs text-emerald-300/90">
+                  Saved. Compare it with the copy you kept now and then: if they ever differ, history was started over.
+                </p>
+              ) : (
+                <div className="mt-2 space-y-2">
+                  <p className="text-xs text-amber-300/90">
+                    Write this down, or keep it on your phone, somewhere off this PC. If Bastion&apos;s history is ever
+                    replaced, a different fingerprint is how you&apos;ll know. This browser keeps a copy too, but it
+                    lives on the same PC.
+                  </p>
+                  <button
+                    onClick={onSaved}
+                    className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 transition"
+                  >
+                    I&apos;ve saved it
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
 
 function StatusGlyph({ risk }: { risk: Risk }) {
   const cls = `size-12 rounded-xl flex items-center justify-center text-2xl ${
