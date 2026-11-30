@@ -138,9 +138,10 @@ the OS generator like every other secret. Ed25519 is deterministic and standard,
 5. **What goes to ntfy.** Alerts send their summary to ntfy.sh in the clear: file paths with your user name in them, and
    for DNS alerts the domain. A redaction pass (user profile paths, addresses) before anything leaves the machine,
    like irl.ing's safe logging, is a product decision for the owner.
-6. **A binary committed to `dashboard-site`.** That branch carries `src-tauri/binaries/bastion-agent-x86_64-pc-windows-msvc.exe`.
-   SECURITY.md says the installer's agent is built in the release run, never taken from a committed binary; the
-   desktop app's bundle should be held to the same rule.
+6. **A stale binary committed to `dashboard-site`.** That branch carries `src-tauri/binaries/bastion-agent-x86_64-pc-windows-msvc.exe`.
+   Releases don't use it: the release workflow overwrites it with the agent built in the same run. But a desktop app
+   built by hand from that branch would bundle whatever old agent is committed there. Removing it (and ignoring the
+   folder) leaves the release run as the only way an agent gets into the app.
 7. **The token at rest.** `token.txt` is a plain file. Sealing it with DPAPI keeps it from other users and from copies of
    the disk, not from malware running as you; worth doing only with a way for the console to get it that isn't
    "open this file".
