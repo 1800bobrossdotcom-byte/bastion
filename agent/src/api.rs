@@ -10,7 +10,6 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
-use rand::RngCore;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
@@ -77,16 +76,9 @@ pub async fn serve(cfg: Config, store: Arc<Store>) -> Result<()> {
 fn check_auth(headers: &HeaderMap, token: &str) -> Result<(), StatusCode> {
     let h = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
     let expected = format!("Bearer {token}");
-    if constant_time_eq(h.as_bytes(), expected.as_bytes()) { Ok(()) } else { Err(StatusCode::UNAUTHORIZED) }
-}
-
-/// Compare without an early exit so response timing doesn't leak how much
-/// of the token a guess got right.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    // Compared in constant time so response timing doesn't say how much of
+    // the token a guess got right.
+    if crate::crypto::ct_eq(h.as_bytes(), expected.as_bytes()) { Ok(()) } else { Err(StatusCode::UNAUTHORIZED) }
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -164,10 +156,14 @@ mod tests {
     }
 
     #[test]
-    fn token_compare() {
-        assert!(constant_time_eq(b"Bearer abc", b"Bearer abc"));
-        assert!(!constant_time_eq(b"Bearer abd", b"Bearer abc"));
-        assert!(!constant_time_eq(b"Bearer ab", b"Bearer abc"));
+    fn token_check() {
+        let mut h = HeaderMap::new();
+        assert!(check_auth(&h, "abc").is_err());
+        h.insert("authorization", HeaderValue::from_static("Bearer abc"));
+        assert!(check_auth(&h, "abc").is_ok());
+        assert!(check_auth(&h, "abd").is_err());
+        assert!(check_auth(&h, "ab").is_err());
+        assert!(check_auth(&h, "abcd").is_err());
     }
 }
 
@@ -216,7 +212,10 @@ async fn verify_chain(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, StatusCode> {
     check_auth(&headers, &s.token)?;
-    let status = s.store.verify_chain().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // The chain's own fields (ok, count, broken_at, head) as before, plus
+    // `seal`: whether history up to the last seal is unchanged, and the
+    // fingerprint to compare with the one saved off this machine.
+    let status = crate::seal::verify_history(&s.store).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(status))
 }
 
@@ -257,9 +256,7 @@ async fn sentinel_save(
         .flatten()
         .map(|c| c.secret)
         .unwrap_or_else(|| {
-            let mut buf = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut buf);
-            hex::encode(buf)
+            hex::encode(crate::crypto::os_random::<32>())
         });
     let config = serde_json::json!({
         "auth_mode": body.auth_mode.unwrap_or_else(|| "azure_cli".to_string()),
@@ -590,7 +587,8 @@ async fn sentinel_ingest(
     else {
         return Err(StatusCode::NOT_FOUND);
     };
-    if !connector.enabled || connector.secret != secret {
+    // The connector secret is compared in constant time, like the API token.
+    if !connector.enabled || !crate::crypto::ct_eq(connector.secret.as_bytes(), secret.as_bytes()) {
         return Err(StatusCode::UNAUTHORIZED);
     }
 

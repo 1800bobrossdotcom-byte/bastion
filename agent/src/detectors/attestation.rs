@@ -37,6 +37,18 @@ use std::time::Duration;
 
 const HEARTBEAT_SECS: u64 = 300; // 5 min
 
+/// What the key signs is this label followed by `signed_payload`, byte for
+/// byte. The label keeps a heartbeat signature from being read as a signature
+/// over anything else; storing the exact bytes means a verifier never has to
+/// re-serialize JSON the same way (key order, spacing, escapes) to check it.
+pub const ATTEST_DOMAIN: &[u8] = b"bastion attest v1\n";
+
+pub fn attest_message(signed_payload: &str) -> Vec<u8> {
+    let mut m = ATTEST_DOMAIN.to_vec();
+    m.extend_from_slice(signed_payload.as_bytes());
+    m
+}
+
 pub async fn run(store: Arc<Store>) {
     let key = match load_or_create_key() {
         Ok(k) => k,
@@ -80,7 +92,7 @@ pub async fn run(store: Arc<Store>) {
             "chain_head": chain_head,
         });
         let payload_bytes = payload.to_string();
-        let sig = key.sign(payload_bytes.as_bytes());
+        let sig = key.sign(&attest_message(&payload_bytes));
         let _ = store.insert_event(&now_event(
             "attestation",
             "info",
@@ -88,6 +100,8 @@ pub async fn run(store: Arc<Store>) {
             format!("attest tip={} head={}", chain_count, &chain_head.chars().take(12).collect::<String>()),
             serde_json::json!({
                 "payload": payload,
+                "signed_payload": payload_bytes,
+                "signature_format": "ed25519 over \"bastion attest v1\\n\" followed by signed_payload",
                 "signature_hex": hex::encode(sig.to_bytes()),
                 "ed25519_pubkey_hex": pub_hex,
             }),
@@ -126,4 +140,23 @@ fn self_binary_sha256() -> Result<String> {
 
 fn hostname_string() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::Verifier;
+
+    #[test]
+    fn heartbeat_signature_is_over_label_and_exact_bytes() {
+        let key = SigningKey::generate(&mut OsRng);
+        let payload = r#"{"chain_count":3,"ts":"2026-11-30T00:00:00Z"}"#;
+        let sig = key.sign(&attest_message(payload));
+        let vk = key.verifying_key();
+        assert!(vk.verify(&attest_message(payload), &sig).is_ok());
+        // Not valid over the bare payload (what 0.4 signed), nor over the
+        // same JSON spaced differently.
+        assert!(vk.verify(payload.as_bytes(), &sig).is_err());
+        assert!(vk.verify(&attest_message(r#"{"chain_count": 3,"ts":"2026-11-30T00:00:00Z"}"#), &sig).is_err());
+    }
 }

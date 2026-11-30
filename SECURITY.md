@@ -8,7 +8,7 @@ Use **GitHub → Security → Report a vulnerability** on this repository (priva
 
 ## What Bastion is (and is not)
 
-A local, user-mode monitoring and response agent that runs **alongside Microsoft Defender**. It does not replace Defender, an EDR or a firewall. It cannot stop malware that already has SYSTEM or kernel access: such malware can tamper with the agent, its database and the OS underneath it. The event chain is **tamper-evident, not tamper-proof**.
+A local, user-mode monitoring and response agent that runs **alongside Microsoft Defender**. It does not replace Defender, an EDR or a firewall. It cannot stop malware that already has SYSTEM or kernel access: such malware can tamper with the agent, its database and the OS underneath it. The event chain is **tamper-evident, not tamper-proof**: history seals show a change to anything sealed before an attacker arrived, not to what happens after.
 
 ## Threat model
 
@@ -17,7 +17,7 @@ A local, user-mode monitoring and response agent that runs **alongside Microsoft
 | Commodity malware and noisy spyware running as your user | Kernel rootkits, bootkits, firmware implants |
 | Persistence changes (Run keys, services, tasks, hosts file, Startup) | An attacker who already has SYSTEM / admin |
 | A malicious website trying to drive the local API from your browser | Nation-state targeted implants (Pegasus-class) |
-| Silent edits to Bastion's own event history | Physical access with disk-level tampering |
+| Silent edits to Bastion's own event history from before the attacker arrived (history seals) | Physical access with disk-level tampering |
 
 ## Security assumptions
 
@@ -52,7 +52,7 @@ Nothing leaves the machine except the following. The first three are on by defau
 | `urlhaus.abuse.ch` | Malicious-domain blocklist | on |
 | `openphish.com` | Phishing-domain feed | on |
 | `bazaar.abuse.ch` | Malware SHA-256 list for scan-on-write | on |
-| `ntfy.sh` | Push alerts | only if `data/ntfy.txt` exists |
+| `ntfy.sh` | Push alerts, plus the chain's head and the history's fingerprint as an off-machine witness | only if `data/ntfy.txt` exists |
 | `management.azure.com` | Microsoft Sentinel bridge | only if you configure it |
 | `BASTION_OPENHUMAN_URL` | Optional AI "why" explanation | only if set |
 
@@ -64,7 +64,7 @@ Explanations are **advisory text only**. A detector produces the event and evide
 
 ## Data at rest
 
-Events live in a local SQLite database in your per-user data dir (`%APPDATA%\bastion\bastion\data\`). Each event is hash-chained to the previous one; `/api/chain/verify` recomputes the chain and reports the first break. The agent's signing key is sealed with Windows DPAPI.
+Events live in a local SQLite database in your per-user data dir (`%APPDATA%\bastion\bastion\data\`). Each event is hash-chained to the previous one; `/api/chain/verify` recomputes the chain and reports the first break. Every 10 minutes the chain is sealed by a key that signs once and is then erased, so changing sealed history needs a key that no longer exists; the seals rest on that erasure, on Ed25519, and on you keeping the history's fingerprint off the machine ([docs/cryptography.md](docs/cryptography.md)). The heartbeat and seal keys are sealed with Windows DPAPI, which keeps them from other users and from a copied disk, not from malware running as you. Every secret is compared in constant time, and `tests/refused_calls.rs` refuses any that isn't.
 
 ## Release integrity — current state
 

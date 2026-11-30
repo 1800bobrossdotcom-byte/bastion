@@ -1,6 +1,6 @@
 [package]
 name = "bastion-agent"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 
 [workspace]
@@ -29,6 +29,7 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 ferrisetw = "1.2"

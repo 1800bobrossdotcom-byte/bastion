@@ -42,7 +42,7 @@ pub struct ChainStatus {
 /// Length-prefixed SHA-256 over the canonical event tuple plus prev_hash.
 /// Length prefixes prevent boundary-collision attacks where two different
 /// fields concatenate to the same byte sequence as one different field.
-fn event_hash(
+pub(crate) fn event_hash(
     prev_hash: &str,
     ts: &str,
     source: &str,
@@ -59,6 +59,73 @@ fn event_hash(
     hex::encode(h.finalize())
 }
 
+/// Walks events oldest to newest, recomputing each hash and checking it
+/// links to the one before. Shared by the live store and the offline export
+/// verifier, so both judge a chain the same way.
+#[derive(Default)]
+pub struct ChainWalker {
+    expected_prev: String,
+    count: u64,
+    head: String,
+    broken_at: Option<i64>,
+}
+
+/// One stored event row, exactly as written (the timestamp is the stored text).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawEvent {
+    pub id: i64,
+    pub ts: String,
+    pub source: String,
+    pub severity: String,
+    pub kind: String,
+    pub summary: String,
+    pub details_json: String,
+    pub prev_hash: String,
+    pub hash: String,
+}
+
+impl ChainWalker {
+    /// Check the next event. Returns false once the chain has broken; events
+    /// after the break are not checked.
+    pub fn push(&mut self, e: &RawEvent) -> bool {
+        if self.broken_at.is_some() {
+            return false;
+        }
+        let computed = event_hash(&e.prev_hash, &e.ts, &e.source, &e.severity, &e.kind, &e.summary, &e.details_json);
+        if e.prev_hash != self.expected_prev || computed != e.hash {
+            self.broken_at = Some(e.id);
+            return false;
+        }
+        self.expected_prev = e.hash.clone();
+        self.head = e.hash.clone();
+        self.count += 1;
+        true
+    }
+
+    pub fn status(&self) -> ChainStatus {
+        ChainStatus {
+            ok: self.broken_at.is_none(),
+            count: self.count,
+            broken_at: self.broken_at,
+            head: self.head.clone(),
+        }
+    }
+}
+
+fn raw_event(r: &rusqlite::Row) -> rusqlite::Result<RawEvent> {
+    Ok(RawEvent {
+        id: r.get(0)?,
+        ts: r.get(1)?,
+        source: r.get(2)?,
+        severity: r.get(3)?,
+        kind: r.get(4)?,
+        summary: r.get(5)?,
+        details_json: r.get(6)?,
+        prev_hash: r.get(7)?,
+        hash: r.get(8)?,
+    })
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -68,6 +135,9 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Overwrite deleted content with zeros, so a seal key that has been
+        // replaced doesn't stay readable in the database's free pages.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -151,6 +221,7 @@ impl Store {
                 note TEXT NOT NULL DEFAULT ''
             );",
         )?;
+        conn.execute_batch(crate::seal::SCHEMA)?;
         // Best-effort migration for older DBs that pre-date the merkle columns.
         let _ = conn.execute("ALTER TABLE events ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE events ADD COLUMN hash TEXT NOT NULL DEFAULT ''", []);
@@ -265,31 +336,34 @@ impl Store {
              FROM events ORDER BY id ASC",
         )?;
         let mut rows = stmt.query([])?;
-        let mut expected_prev = String::new();
-        let mut count: u64 = 0;
-        let mut head = String::new();
+        let mut walker = ChainWalker::default();
         while let Some(r) = rows.next()? {
-            let id: i64 = r.get(0)?;
-            let ts: String = r.get(1)?;
-            let source: String = r.get(2)?;
-            let severity: String = r.get(3)?;
-            let kind: String = r.get(4)?;
-            let summary: String = r.get(5)?;
-            let details_json: String = r.get(6)?;
-            let prev_hash: String = r.get(7)?;
-            let stored_hash: String = r.get(8)?;
-            if prev_hash != expected_prev {
-                return Ok(ChainStatus { ok: false, count, broken_at: Some(id), head });
+            if !walker.push(&raw_event(r)?) {
+                break;
             }
-            let computed = event_hash(&prev_hash, &ts, &source, &severity, &kind, &summary, &details_json);
-            if computed != stored_hash {
-                return Ok(ChainStatus { ok: false, count, broken_at: Some(id), head });
-            }
-            expected_prev = stored_hash.clone();
-            head = stored_hash;
-            count += 1;
         }
-        Ok(ChainStatus { ok: true, count, broken_at: None, head })
+        Ok(walker.status())
+    }
+
+    /// Every event as stored, oldest first, handed to `f` one at a time.
+    pub fn for_each_raw_event(&self, mut f: impl FnMut(RawEvent) -> Result<()>) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, ts, source, severity, kind, summary, details_json, prev_hash, hash
+             FROM events ORDER BY id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            f(raw_event(r)?)?;
+        }
+        Ok(())
+    }
+
+    /// Run `f` with the connection held, for work that must be one
+    /// transaction (sealing reads the chain's tip and replaces its key in one).
+    pub fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut conn = self.conn.lock().unwrap();
+        f(&mut conn)
     }
 
     pub fn register_canary(&self, path: &str, sha256: &str, hmac: &str) -> Result<()> {

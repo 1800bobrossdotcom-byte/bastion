@@ -16,7 +16,7 @@ This file contains the token in plaintext (hex format, 64 characters).
 2. If missing → generates via `rand::thread_rng().fill_bytes()` (cryptographically secure random)
 3. Encodes as hex string (uppercase)
 4. Writes to `%APPDATA%\bastion\bastion\data\token.txt`
-5. Prints to stdout on startup: `[ok] agent token: 0abc123def456...`
+5. Logs where the token is on startup (`API token: in ...\token.txt`), never the token itself: logs get copied and kept
 
 ## Dashboard Setup: Pasting the Token
 
@@ -24,11 +24,11 @@ When the user **opens the dashboard** (browser at `http://127.0.0.1:7878`), they
 
 ```
 [auth] paste agent bearer token
-agent stdout, also: %APPDATA%\bastion\bastion\data\token.txt
+%APPDATA%\bastion\bastion\data\token.txt
 ```
 
 The user either:
-- **Copy from terminal**: Grab the token printed in the agent startup output
+- **Copy from the installer**: `install.ps1` shows the token when it finishes
 - **Copy from file**: Open `%APPDATA%\bastion\bastion\data\token.txt` and paste the contents
 - **Type manually**: Copy-paste the 64-char hex string
 
@@ -53,7 +53,7 @@ When you distribute bastion via a website:
 2. **No token included**: Token is generated fresh on first run per installation
 3. **User-facing docs**: Include a README explaining:
    - "Run bastion-agent.exe first"
-   - "Copy the token from the startup output or from `%APPDATA%\bastion\bastion\data\token.txt`"
+   - "Copy the token from the installer's output or from `%APPDATA%\bastion\bastion\data\token.txt`"
    - "Paste into the dashboard when it opens"
 4. **Optional**: Provide a shortcut batch file that runs the agent, displays the token, and waits for user input
 
@@ -84,4 +84,4 @@ To rotate the token:
 
 **TL;DR for website copy:**
 
-> Bastion generates a unique security token on first run. Copy it from the startup message or from `%APPDATA%\bastion\bastion\data\token.txt`, then paste it into the dashboard prompt. This token is only used locally and never leaves your computer.
+> Bastion generates a unique security token on first run. Copy it from the installer's output or from `%APPDATA%\bastion\bastion\data\token.txt`, then paste it into the dashboard prompt. This token is only used locally and never leaves your computer.

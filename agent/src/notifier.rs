@@ -62,7 +62,7 @@ pub async fn run(store: Arc<Store>) {
             &client,
             u,
             "BASTION online",
-            &format!("agent up · chain head {}", head.chars().take(12).collect::<String>()),
+            &witness_line("agent up", None, &head, crate::seal::current_fingerprint(&store).as_deref()),
             1,
             Some("white_check_mark"),
         )
@@ -75,6 +75,21 @@ pub async fn run(store: Arc<Store>) {
                 for ev in rows {
                     if let Some(id) = ev.id {
                         last_id = id;
+                    }
+                    // A new history's fingerprint goes out at once: a copy on
+                    // your phone is what shows a history was later replaced.
+                    if ev.kind == "seal_genesis" {
+                        if let Some(u) = &url {
+                            let fp = serde_json::from_str::<serde_json::Value>(&ev.details_json)
+                                .ok()
+                                .and_then(|d| d.get("fingerprint").and_then(|f| f.as_str()).map(String::from))
+                                .unwrap_or_default();
+                            let body = format!("History sealing started · fingerprint {fp}");
+                            if let Err(e) = post(&client, u, "BASTION history fingerprint", &body, 3, Some("lock")).await {
+                                tracing::warn!("notifier: push failed: {e:?}");
+                            }
+                        }
+                        continue;
                     }
                     if ev.severity != "alert" && ev.severity != "warn" {
                         continue;
@@ -106,7 +121,7 @@ pub async fn run(store: Arc<Store>) {
                     &client,
                     u,
                     "BASTION heartbeat",
-                    &format!("alive · {} events · head {}", count2, head2.chars().take(12).collect::<String>()),
+                    &witness_line("alive", Some(count2), &head2, crate::seal::current_fingerprint(&store).as_deref()),
                     1,
                     Some("hourglass_flowing_sand"),
                 )
@@ -157,4 +172,34 @@ fn config_path() -> Result<PathBuf> {
     let proj = ProjectDirs::from("cam", "bastion", "bastion")
         .context("could not resolve project dirs")?;
     Ok(proj.data_dir().join("ntfy.txt"))
+}
+
+/// The line that goes to your phone is also a witness: a copy of the chain's
+/// head and the history's fingerprint kept somewhere this machine can't edit.
+/// Both go in full. A 12-character prefix is 48 bits, few enough that someone
+/// rewriting history could search for a chain that ends with the same prefix.
+fn witness_line(what: &str, count: Option<i64>, head: &str, fingerprint: Option<&str>) -> String {
+    let mut line = what.to_string();
+    if let Some(n) = count {
+        line.push_str(&format!(" · {n} events"));
+    }
+    line.push_str(&format!(" · head {head}"));
+    if let Some(fp) = fingerprint {
+        line.push_str(&format!(" · fingerprint {fp}"));
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn witness_carries_the_whole_head_and_fingerprint() {
+        let head = "ab".repeat(32);
+        let fp = "cd".repeat(32);
+        let line = witness_line("alive", Some(7), &head, Some(&fp));
+        assert!(line.contains(&head) && line.contains(&fp), "{line}");
+        assert_eq!(witness_line("agent up", None, "", None), "agent up · head ");
+    }
 }

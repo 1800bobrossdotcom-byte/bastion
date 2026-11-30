@@ -20,7 +20,6 @@
 use crate::store::{now_event, Store};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
@@ -75,34 +74,13 @@ fn decoy_secret() -> Result<[u8; 32]> {
             return Ok(k);
         }
     }
-    let mut k = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut k);
+    let k: [u8; 32] = crate::crypto::os_random();
     fs::write(&path, k)?;
     Ok(k)
 }
 
 fn hmac_tag(secret: &[u8; 32], decoy_name: &str) -> String {
-    let mut key = [0u8; 64];
-    key[..32].copy_from_slice(secret);
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= key[i];
-        opad[i] ^= key[i];
-    }
-    let inner = {
-        let mut h = Sha256::new();
-        h.update(ipad);
-        h.update(decoy_name.as_bytes());
-        h.finalize()
-    };
-    let outer = {
-        let mut h = Sha256::new();
-        h.update(opad);
-        h.update(inner);
-        h.finalize()
-    };
-    hex::encode(outer)
+    crate::crypto::hmac_sha256_hex(secret, decoy_name.as_bytes())
 }
 
 fn render_value(secret: &[u8; 32], d: &Decoy) -> String {

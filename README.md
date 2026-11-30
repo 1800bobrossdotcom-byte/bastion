@@ -34,10 +34,11 @@ Every item below is in `agent/src/`. Items marked *scaffold* are in the tree but
 
 **Evidence layer**
 - **Hash-chained event store** (`store.rs`): every event is chained to the previous one in local SQLite. `/api/chain/verify` reports the first break. Tamper-*evident*, not tamper-proof.
+- **History seals** (`seal.rs`): every 10 minutes the chain is sealed with a key that signs once and is then erased, after naming the next key. Malware that arrives later can't change what was sealed before it came without the seals showing it. Keep the history's **fingerprint** somewhere off the machine (ntfy pushes it to your phone). How it works and what it rests on: [docs/cryptography.md](docs/cryptography.md).
 - **Triage state is separate**: resolving an event marks it in its own table and never edits the chain.
 - **Quarantine vault** (`quarantine.rs`): the file is copied to the vault with a SHA-256 manifest *before* the original is deleted.
-- **Forensic export** (`forensic.rs`): a zip of all events, the chain-verification result, a manifest with the head hash, and the quarantine manifests. The zip itself is not signed yet.
-- **Self-attestation** (`detectors/attestation.rs`): an Ed25519 heartbeat signed with a DPAPI-sealed key.
+- **Forensic export** (`forensic.rs`): a zip of every event exactly as stored (with its hashes), the seals, the verification result, the quarantine manifests, and a manifest with each file's SHA-256 and the fingerprint. `bastion-agent verify-export <zip> --fingerprint <hex>` checks one on any machine, offline.
+- **Self-attestation** (`detectors/attestation.rs`): an Ed25519 heartbeat signed with a DPAPI-sealed key, over a label and the payload's exact bytes.
 
 **Response + integrations (opt-in)**
 - One-click kill PID and quarantine from the console.
@@ -110,4 +111,4 @@ cd agent
 cargo run --release
 ```
 
-Agent listens on `127.0.0.1:7878`. The API token is generated on first run, printed to stdout and saved at `%APPDATA%\bastion\bastion\data\token.txt`. That file is a plain file protected by your user profile's permissions, not DPAPI-sealed; only the attestation signing key is DPAPI-sealed.
+Agent listens on `127.0.0.1:7878`. The API token is generated on first run from the operating system's random generator and saved at `%APPDATA%\bastion\bastion\data\token.txt` (the installer shows it; the agent's log names the file, never the token). That file is a plain file protected by your user profile's permissions, not DPAPI-sealed; only the attestation signing key is DPAPI-sealed.

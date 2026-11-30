@@ -47,10 +47,7 @@ fn vault_dir() -> Result<PathBuf> {
 }
 
 fn new_id() -> String {
-    use rand::RngCore;
-    let mut buf = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut buf);
-    hex::encode(buf)
+    hex::encode(crate::crypto::os_random::<16>())
 }
 
 /// Quarantine a single file. Returns the vault record.

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use rand::RngCore;
 use std::fs;
 use std::path::PathBuf;
 
@@ -22,9 +21,7 @@ impl Config {
         let token = if token_path.exists() {
             fs::read_to_string(&token_path)?.trim().to_string()
         } else {
-            let mut buf = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut buf);
-            let t = hex::encode(buf);
+            let t = hex::encode(crate::crypto::os_random::<32>());
             fs::write(&token_path, &t)?;
             t
         };

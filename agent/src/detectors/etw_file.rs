@@ -134,7 +134,7 @@ fn is_elevated() -> bool {
         )
         .is_ok();
         let _ = CloseHandle(token);
-        ok && elev.TokenIsElevated != 0
+        ok && elev.TokenIsElevated != 0 // OK: a Windows elevation flag, not a secret
     }
 }
 
