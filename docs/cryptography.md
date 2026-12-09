@@ -1,7 +1,7 @@
 # Bastion's cryptography
 
 What each cryptographic piece of Bastion does, what it rests on, and what changed in the review of 30 November 2026. That
-review applied lessons from the same owner's other project, irl.ing, whose security work had found the same kinds of
+review applied lessons from the same owner's other project, DEF (def.social, formerly irl.ing), whose security work had found the same kinds of
 problem in its own code: secrets compared in a way that leaks timing, hand-rolled primitives checked only against
 themselves, witnesses cut too short to bind anything, secrets in logs, and above all the question KINTSUGI asks: if
 an attacker is handed the current key, what survives?
@@ -60,7 +60,7 @@ every 4 seconds, so the agent checks history in full at most every 30 seconds an
 **If sealing can't continue** (the key won't unseal, or the chain is now shorter than the last seal said), the agent
 records an alert and stops sealing. It never starts a fresh history by itself, because that would quietly hide the break.
 
-**The drill** (`seal.rs` tests, after irl.ing's KINTSUGI): the attacker is handed the current key and a writable
+**The drill** (`seal.rs` tests, after DEF's KINTSUGI): the attacker is handed the current key and a writable
 database.
 - Rewriting the open epoch and sealing it with the stolen key **passes**. That's the window, stated as a test.
 - Rewriting an event under an earlier seal, recomputing every hash and re-signing what the stolen key can sign is
@@ -86,10 +86,10 @@ only show that the files belong together.
 
 ## Findings and fixes (30 November 2026)
 
-| Finding | Where the lesson came from in irl.ing | Fix | Test |
+| Finding | Where the lesson came from in DEF | Fix | Test |
 | --- | --- | --- | --- |
 | The event chain could be recomputed or cut by anything running as you | KINTSUGI: hand the attacker the key, check what survives; the Real Seal log's chained heads | History seals | `seal.rs` tests, the drill |
-| The Sentinel ingest secret was compared with `!=` | The refused-calls test found Met irl's code compared with `!==` | `crypto::ct_eq` | `tests/refused_calls.rs` (a mutation putting `!=` back fails it) |
+| The Sentinel ingest secret was compared with `!=` | DEF's refused-calls test found its Met in person code comparing a secret with `!==` | `crypto::ct_eq` | `tests/refused_calls.rs` (a mutation putting `!=` back fails it) |
 | Two hand-rolled HMACs, checked against nothing | The recovery shares' field checked against FIPS-197, written again from the standard | One `crypto::hmac_sha256`, held to all seven RFC 4231 vectors (checked first against Python's hmac and OpenSSL) | `crypto.rs` tests |
 | The ntfy witness carried 12 hex characters of the head: 48 bits, few enough to search for a rewritten chain that ends the same | The reviewer's `seen` code made the whole SHA-256 | The whole head, and the fingerprint | `notifier.rs` test |
 | The API token was written to the log at startup | Safe logging: nothing secret in a log line | The log names the token file, not the token | `tests/refused_calls.rs` |
@@ -101,7 +101,7 @@ only show that the files belong together.
 **The refused-calls test** (`tests/refused_calls.rs`, after Palantir's go-nobadfuncs, written again from the idea) reads
 every source file and refuses a secret compared with `==` or `!=`, a random generator other than the OS's, and a secret
 in a log or terminal line. A line is let through only by a comment that *begins* `// OK: <reason>`. go-nobadfuncs
-matches its exemption anywhere in a comment, so `/* ... // OK: x */` excuses a line; irl.ing's port had copied that,
+matches its exemption anywhere in a comment, so `/* ... // OK: x */` excuses a line; DEF's port had copied that,
 and a reviewing session caught it. Here it is anchored from the start, and the planted examples include both forms.
 
 ## Dependencies (30 November 2026)
@@ -137,7 +137,7 @@ the OS generator like every other secret. Ed25519 is deterministic and standard,
    ask the TPM to sign while it runs.
 5. **What goes to ntfy.** Alerts send their summary to ntfy.sh in the clear: file paths with your user name in them, and
    for DNS alerts the domain. A redaction pass (user profile paths, addresses) before anything leaves the machine,
-   like irl.ing's safe logging, is a product decision for the owner.
+   like DEF's safe logging, is a product decision for the owner.
 6. **A stale binary committed to `dashboard-site`.** That branch carries `src-tauri/binaries/bastion-agent-x86_64-pc-windows-msvc.exe`.
    Releases don't use it: the release workflow overwrites it with the agent built in the same run. But a desktop app
    built by hand from that branch would bundle whatever old agent is committed there. Removing it (and ignoring the
